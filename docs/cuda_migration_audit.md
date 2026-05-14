@@ -1,119 +1,130 @@
-# Audit migrazione CUDA 12.7 / CUDA 13
+# Audit migrazione verso stack CUDA moderno (12.7 / 13.x)
 
-Questo repository **non contiene codice CUDA diretto** (`.cu`, invocazioni `nvcc`, binding C/C++ GPU).
-OrcaSong è un preprocessore Python che dipende soprattutto da `numpy`, `h5py` e `km3pipe`.
+Data audit: **2026-05-14**.
 
-Di conseguenza, la migrazione a CUDA 12.7/13 è principalmente una migrazione di:
+## Executive summary
 
-1. **ambiente runtime/build** (container e CI),
-2. **versioni Python e dipendenze native**,
-3. **toolchain esterna** (`km3pipe`, ROOT/hdf5 stack) che può usare GPU in altri layer.
+OrcaSong non include codice CUDA nativo (`.cu`, `nvcc`, binding C/C++ custom), quindi la migrazione a CUDA moderna è soprattutto un aggiornamento di:
 
-## Punti da aggiornare (priorità alta)
+1. **baseline Python e packaging**,
+2. **CI/CD e immagini container**,
+3. **toolchain esterna** (`km3pipe` + dipendenze scientifiche native).
 
-### 1) Base image Docker troppo vecchia
-- File: `Dockerfile`
-- Stato attuale: `FROM python:3.6`
-- Impatto: Python 3.6 è EOL e incompatibile con stack moderni necessari in ambienti CUDA 12/13.
+Il repo oggi è ancorato a **Python 3.6** in Docker e CI, elemento principale da modernizzare prima di parlare di supporto CUDA 12.7/13.x.
 
-**Azione consigliata**
-- Passare a una base moderna supportata dalle librerie target (es. Python 3.10/3.11).
-- Se serve GPU nel container: usare immagini NVIDIA CUDA runtime/devel compatibili 12.7 o 13, poi installare Python e dipendenze.
+---
 
-### 2) Pipeline CI bloccata su Python 3.6
-- File: `.gitlab-ci.yml`
-- Stato attuale: job `test`, `coverage`, `pages`, `pypi` su `docker.km3net.de/base/python:3.6`.
-- Impatto: non valida compatibilità con stack moderni e impedisce test realistici post-migrazione.
+## Evidenze rilevate nel repository
 
-**Azione consigliata**
-- Aggiornare tutte le immagini CI a Python moderno.
-- Aggiungere matrice test (es. 3.10 e 3.11) per ridurre regressioni.
-- Se previsto uso GPU: aggiungere stage opzionale con runner GPU e test smoke CUDA.
+- `Dockerfile` usa `FROM python:3.6`.  
+- `.gitlab-ci.yml` esegue test/coverage/docs/release su immagini `python:3.6` e usa Singularity `3.1`.  
+- `setup.py` non dichiara `python_requires` e usa `setup_requires` legacy.  
+- `requirements.txt` ha dependency quasi del tutto non vincolate.  
+- `Makefile` usa comandi legacy `py.test`.
 
-### 3) Build Singularity datata e senza target CUDA esplicito
-- File: `Singularity`, `.gitlab-ci.yml`
-- Stato attuale: recipe minimale da `docker.km3net.de/orcasong:latest`, CI con `singularity:3.1`.
-- Impatto: difficile garantire riproducibilità e compatibilità con CUDA 12.7/13.
+---
 
-**Azione consigliata**
-- Versionare una recipe esplicita con base CUDA dichiarata.
-- Aggiornare versione Singularity/Apptainer in CI.
-- Validare caricamento librerie CUDA nel container (es. `nvidia-smi`, `ldd` librerie critiche).
+## Modifiche da fare (priorità e ordine consigliato)
 
-## Punti da verificare (priorità media)
+## P0 — Portare il progetto a Python moderno
 
-### 4) Dipendenze Python senza pinning/version constraints
-- File: `requirements.txt`, `setup.py`
-- Stato attuale: dipendenze non vincolate (`numpy`, `h5py`, `km3pipe`, ...).
-- Impatto: upgrade non deterministico, rischio incompatibilità ABI/ruote binarie.
+### 1) Packaging: dichiarare compatibilità Python
 
-**Azione consigliata**
-- Introdurre vincoli min/max compatibili con Python target e toolchain CUDA.
-- Fare lockfile ambiente CI/produzione.
+**File:** `setup.py`  
+**Modifica richiesta:**
+- aggiungere `python_requires='>=3.10'` (o `>=3.11` se allineato con infrastruttura),
+- rimuovere `setup_requires=['setuptools_scm']` in favore di build backend moderno (`pyproject.toml`) in una fase successiva,
+- mantenere `setuptools_scm` ma con toolchain aggiornata.
 
-### 5) Tooling locale legacy
-- File: `Makefile`
-- Stato attuale: uso `py.test`, workflow legacy.
-- Impatto: non bloccante per CUDA, ma utile modernizzare durante la migrazione piattaforma.
+### 2) Docker: base image aggiornata
 
-**Azione consigliata**
-- Passare a `pytest` esplicito e aggiornare strumenti lint/test.
+**File:** `Dockerfile`  
+**Modifica richiesta minima (CPU-first):**
+- passare da `python:3.6` a `python:3.11-slim`.
 
-### 6) Compatibilità transitive (`km3pipe` e stack ROOT/HDF5)
-- File rilevanti: `requirements.txt`, `docs/getting_started.rst`
-- Stato attuale: OrcaSong delega parte del flusso a `km3pipe` e conversione ROOT->HDF5.
-- Impatto: eventuali componenti GPU/C++ vivono probabilmente qui, non in OrcaSong.
+**Modifica richiesta (GPU runtime):**
+- introdurre Dockerfile GPU dedicato (es. `Dockerfile.cuda`) basato su immagine NVIDIA CUDA 12.7 o 13 runtime/devel,
+- installare Python 3.11 e dipendenze da requirements vincolati.
 
-**Azione consigliata**
-- Verificare support matrix di `km3pipe` e dipendenze native su CUDA 12.7/13.
-- Test end-to-end con dataset reale dopo aggiornamento container.
+### 3) CI: test matrix moderna
 
-## Gap importante
+**File:** `.gitlab-ci.yml`  
+**Modifica richiesta:**
+- sostituire immagini Python 3.6 con 3.10/3.11,
+- separare job smoke CPU vs eventuale smoke GPU,
+- aggiornare job Singularity da 3.1 ad Apptainer/Singularity recente.
 
-Nel repository non ci sono riferimenti diretti a CUDA, quindi i punti critici non sono nel codice applicativo OrcaSong ma nell'ecosistema di esecuzione.
+---
 
-Per una migrazione reale servono informazioni aggiuntive esterne a questo repo:
-- quale componente della pipeline usa davvero GPU,
-- framework GPU coinvolto (PyTorch/TensorFlow/cuDF/custom CUDA),
-- target driver NVIDIA dei nodi di produzione.
+## P1 — Stabilizzare dipendenze per evitare regressioni ABI
 
-## Piano sintetico suggerito
+### 4) Vincolare versioni in `requirements.txt`
 
-1. Aggiornare Python baseline (Docker + CI) e fissare dipendenze.
-2. Introdurre immagine CUDA esplicita (12.7 o 13) per i job GPU.
-3. Eseguire test unitari + smoke test end-to-end con file campione.
-4. Congelare immagini/tag e documentare la matrix supportata (driver/CUDA/Python).
+**File:** `requirements.txt`  
+**Modifica richiesta:**
+- introdurre bound minimi/massimi iniziali, poi rifinirli con CI:
+  - `numpy>=1.26,<3`
+  - `h5py>=3.10,<4`
+  - `matplotlib>=3.8,<4`
+  - `toml>=0.10,<1`
+  - `km3pipe>=9`
+  - `psutil>=5.9,<8`
+- valutare `constraints.txt` per lock in CI.
 
+### 5) Aggiornare workflow test locale
 
-## Risposta al vincolo operativo: migrazione **senza Docker** (venv-first)
+**File:** `Makefile`  
+**Modifica richiesta:**
+- sostituire `py.test` con `pytest`.
 
-Sì: **potete aggiornare OrcaSong in un `python venv` senza creare subito il Dockerfile**.
-È una strategia consigliabile per ridurre complessità iniziale.
+---
 
-### Sequenza consigliata (fase 1 senza container)
+## P2 — Rendere esplicito il percorso CUDA nel progetto
 
-1. Installare Python moderno locale (consigliato 3.10 o 3.11).
-2. Creare venv pulito.
-3. Installare dipendenze e OrcaSong in editable mode.
-4. Eseguire test (`make test`, `make test-cov`) e uno smoke test reale con file di esempio.
-5. Fissare vincoli/versioni funzionanti in requirements (o constraints file).
+### 6) Documentazione support matrix
 
-Esempio operativo:
+**File suggeriti:** `docs/getting_started.rst` + nuovo `docs/cuda_support_matrix.rst`  
+**Modifica richiesta:**
+- documentare combinazioni supportate:
+  - Driver NVIDIA (host),
+  - CUDA runtime/container,
+  - Python,
+  - dipendenze chiave (`numpy`, `h5py`, `km3pipe`).
 
-```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install -U pip setuptools wheel
-make install-dev
-make test
-make test-cov
-```
+### 7) Smoke test GPU in CI (se disponibile runner GPU)
 
-### Fase 2 (successiva): containerizzazione
+**File:** `.gitlab-ci.yml`  
+**Modifica richiesta:**
+- aggiungere job opzionale con tag runner GPU che esegua:
+  - check librerie CUDA disponibili,
+  - `orcasong --help`,
+  - test rapido su file campione.
 
-Solo dopo che il flusso venv è stabile:
-- aggiornare `Dockerfile` alla stessa versione Python validata,
-- riallineare `.gitlab-ci.yml` alla stessa baseline,
-- opzionalmente creare immagine CUDA esplicita per i job GPU.
+---
 
-In questo modo Docker diventa un passaggio di **replicazione** dell'ambiente già validato, non di discovery/debug.
+## Proposta concreta di roadmap (2 sprint)
+
+### Sprint 1 (hardening piattaforma, nessun coupling CUDA)
+
+1. Aggiornare Python a 3.11 in Docker/CI.  
+2. Aggiornare `setup.py` (`python_requires`).  
+3. Aggiornare Makefile a `pytest`.  
+4. Introdurre vincoli iniziali dependencies.  
+5. Validare test suite e build docs.
+
+**Exit criteria sprint 1:** CI verde su Python 3.11, build riproducibile, zero uso di Python 3.6.
+
+### Sprint 2 (abilitazione CUDA esplicita)
+
+1. Aggiungere immagine container CUDA dedicata.  
+2. Aggiungere smoke test GPU in CI (dove disponibile).  
+3. Pubblicare support matrix e note operative host-driver.
+
+**Exit criteria sprint 2:** smoke GPU verde, documentazione matrix disponibile, processo release coerente CPU/GPU.
+
+---
+
+## Nota importante di perimetro
+
+In assenza di codice CUDA nel repo, l'upgrade a CUDA 12.7/13.x non è un refactor del codice OrcaSong ma un aggiornamento dell'ecosistema (container, CI, dipendenze native, cluster/runtime).  
+Di conseguenza, il rischio principale è di **compatibilità ambiente**, non di logica applicativa Python.
