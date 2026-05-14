@@ -26,6 +26,7 @@
    getting_started
    orcasong
    tools
+   software_overview_it
    CONTRIBUTING
    Source (Git) <https://git.km3net.de/ml/OrcaSong.git>
 
